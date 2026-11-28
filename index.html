@@ -2074,6 +2074,7 @@ function buildWorkoutDayBlock(daysWrap, day, pw){
     <div class="stack-sm workout-day-block" style="border:1px solid var(--border);border-radius:10px;padding:12px;">
       <div class="row" style="align-items:center;">
         <input type="text" class="d-title" placeholder="Day name (Day 1)" value="${(day && day.title) || ''}" style="flex:2;">
+        <button type="button" class="btn btn-outline btn-sm copy-day-btn">Copy to...</button>
         <button type="button" class="icon-btn remove-day">×</button>
       </div>
       <div class="stack-sm" style="margin-top:10px;">
@@ -2223,6 +2224,9 @@ function buildWorkoutDayBlock(daysWrap, day, pw){
     openManageStretchTemplatesModal(pw, refreshAllStretchTplPickers);
   });
 
+  block.querySelector('.copy-day-btn').addEventListener('click', () => {
+    openCopyDayModal(pw, readSingleWorkoutDay(block));
+  });
   block.querySelector('.add-warmup-row').addEventListener('click', () => buildWarmupRow(warmupRows));
   block.querySelector('.add-stretch-row').addEventListener('click', () => buildStretchRow(stretchRows));
   block.querySelector('.add-cardio-row').addEventListener('click', () => buildCardioRow(cardioRows));
@@ -2352,20 +2356,209 @@ function openManageStretchTemplatesModal(pw, onDone){
   overlay.querySelector('#stpl-close-btn').addEventListener('click', () => { overlay.remove(); if (onDone) onDone(); });
 }
 
+// Reads one day block's CURRENT live state (including any unsaved edits the
+// coach just typed) -- used both by readWorkoutDays below (reads every block
+// in a days-wrap, for the normal Save flow) and by the "Copy to..." feature
+// (reads just the one block the coach clicked Copy on, so a day can be copied
+// elsewhere before it's even been saved here).
+function readSingleWorkoutDay(block){
+  return {
+    title: block.querySelector('.d-title').value,
+    exercises: readExRows(block.querySelector('.ex-rows')),
+    warmup: { items: readWarmupRows(block.querySelector('.warmup-rows')), notes: block.querySelector('.warmup-notes').value },
+    stretches: { items: readStretchRows(block.querySelector('.stretch-rows')) },
+    cardio: readCardioRows(block.querySelector('.cardio-rows')),
+  };
+}
+
 function readWorkoutDays(daysWrap){
   const out = [];
   daysWrap.querySelectorAll('.workout-day-block').forEach(block => {
-    const title = block.querySelector('.d-title').value;
-    if (!title) return;
-    out.push({
-      title,
-      exercises: readExRows(block.querySelector('.ex-rows')),
-      warmup: { items: readWarmupRows(block.querySelector('.warmup-rows')), notes: block.querySelector('.warmup-notes').value },
-      stretches: { items: readStretchRows(block.querySelector('.stretch-rows')) },
-      cardio: readCardioRows(block.querySelector('.cardio-rows')),
-    });
+    const d = readSingleWorkoutDay(block);
+    if (!d.title) return;
+    out.push(d);
   });
   return out;
+}
+
+// ---- "Copy this day to..." (copy one day's exercises/warm-up/stretches/
+// cardio to another client's week, or into a Plan Template) ----
+// Per the coach's explicit choice: copying NEVER overwrites a day that
+// already has content -- the copied items are appended after whatever is
+// already there (merged lists), and a target day the coach picks "+ New day"
+// for gets created fresh with the source day's own title.
+function mergeDayContent(targetDay, sourceDay){
+  if (!targetDay){
+    return {
+      title: sourceDay.title || 'Day',
+      exercises: [...sourceDay.exercises],
+      warmup: { items: [...sourceDay.warmup.items], notes: sourceDay.warmup.notes || '' },
+      stretches: { items: [...sourceDay.stretches.items] },
+      cardio: [...sourceDay.cardio],
+    };
+  }
+  return {
+    title: targetDay.title, // keep the target day's own name -- only its content gets appended to
+    exercises: [...targetDay.exercises, ...sourceDay.exercises],
+    warmup: {
+      items: [...targetDay.warmup.items, ...sourceDay.warmup.items],
+      notes: targetDay.warmup.notes || sourceDay.warmup.notes || '',
+    },
+    stretches: { items: [...targetDay.stretches.items, ...sourceDay.stretches.items] },
+    cardio: [...targetDay.cardio, ...sourceDay.cardio],
+  };
+}
+
+function openCopyDayModal(pw, sourceDay){
+  const overlay = openModal(`
+    <h3>Copy "${sourceDay.title || 'this day'}" to...</h3>
+    <div class="stack">
+      <div class="stack-sm">
+        <div class="field-label">Destination</div>
+        <select id="copy-dest-kind">
+          <option value="client">Another client</option>
+          <option value="template">A plan template</option>
+        </select>
+      </div>
+      <div id="copy-client-fields" class="stack-sm">
+        <div class="field-label">Client</div>
+        <select id="copy-client-select"><option value="">— Loading clients... —</option></select>
+        <div class="field-label">Week number</div>
+        <input type="number" id="copy-week-input" min="1" step="1" value="1">
+        <button type="button" class="btn btn-outline btn-sm" id="copy-load-days-btn">Load this week's days</button>
+      </div>
+      <div id="copy-template-fields" class="stack-sm" hidden>
+        <div class="field-label">Template</div>
+        <select id="copy-template-select"><option value="">— Loading templates... —</option></select>
+        <div class="field-label">New template name (only if "New template" is selected above)</div>
+        <input type="text" id="copy-template-name" placeholder="e.g. Push Pull Legs">
+      </div>
+      <div class="stack-sm">
+        <div class="field-label">Copy into</div>
+        <select id="copy-target-day-select"><option value="new">+ New day</option></select>
+        <p class="field-hint">If the target day already has exercises, warm-up, stretches or cardio, the copied items are added after what's already there — nothing already saved gets replaced.</p>
+      </div>
+      <p id="copy-error" class="field-hint" style="color:var(--danger);display:none;"></p>
+      <div class="row">
+        <button class="btn" id="copy-confirm-btn">Copy</button>
+        <button class="btn btn-outline" id="copy-cancel-btn">Cancel</button>
+      </div>
+    </div>
+  `);
+  overlay.querySelector('#copy-cancel-btn').addEventListener('click', () => overlay.remove());
+
+  const destKindSelect = overlay.querySelector('#copy-dest-kind');
+  const clientFields = overlay.querySelector('#copy-client-fields');
+  const templateFields = overlay.querySelector('#copy-template-fields');
+  const clientSelect = overlay.querySelector('#copy-client-select');
+  const weekInput = overlay.querySelector('#copy-week-input');
+  const loadDaysBtn = overlay.querySelector('#copy-load-days-btn');
+  const templateSelect = overlay.querySelector('#copy-template-select');
+  const templateNameInput = overlay.querySelector('#copy-template-name');
+  const targetDaySelect = overlay.querySelector('#copy-target-day-select');
+  const errBox = overlay.querySelector('#copy-error');
+  const confirmBtn = overlay.querySelector('#copy-confirm-btn');
+
+  let targetDaysCache = []; // the full days[] of whatever client-week or template is currently picked
+  let clientDaysLoaded = false; // true only right after a successful "Load this week's days" for the CURRENT client+week selection -- guards against saving over a week we never actually fetched (which would wipe its other days)
+
+  function resetTargetDayOptions(){
+    targetDaysCache = [];
+    clientDaysLoaded = false;
+    targetDaySelect.innerHTML = '<option value="new">+ New day</option>';
+  }
+  function populateTargetDayOptions(days){
+    targetDaysCache = days || [];
+    targetDaySelect.innerHTML = '<option value="new">+ New day</option>';
+    targetDaysCache.forEach((d, i) => {
+      targetDaySelect.appendChild(el(`<option value="${i}">${d.title || ('Day ' + (i + 1))}</option>`));
+    });
+  }
+  function showError(msg){ errBox.textContent = msg; errBox.style.display = 'block'; }
+  function clearError(){ errBox.style.display = 'none'; }
+
+  destKindSelect.addEventListener('change', () => {
+    const isClient = destKindSelect.value === 'client';
+    clientFields.hidden = !isClient;
+    templateFields.hidden = isClient;
+    resetTargetDayOptions();
+  });
+
+  let clientsCache = [];
+  api('listClients', {password: pw}).then(r => {
+    clientSelect.innerHTML = '<option value="">— Select a client —</option>';
+    if (r.ok){
+      clientsCache = r.clients;
+      r.clients.forEach(c => clientSelect.appendChild(el(`<option value="${c.id}">${c.name}</option>`)));
+    }
+  });
+  clientSelect.addEventListener('change', resetTargetDayOptions);
+  weekInput.addEventListener('input', resetTargetDayOptions);
+
+  loadDaysBtn.addEventListener('click', async () => {
+    clearError();
+    const clientId = clientSelect.value;
+    const weekNumber = parseInt(weekInput.value, 10);
+    if (!clientId || !weekNumber || weekNumber < 1) { showError('Pick a client and a valid week number first.'); return; }
+    loadDaysBtn.disabled = true; loadDaysBtn.textContent = 'Loading...';
+    try{
+      const r = await api('getWorkoutWeekAdmin', {password: pw, clientId, weekNumber});
+      if (r.ok) { populateTargetDayOptions(r.days); clientDaysLoaded = true; }
+      else showError('Could not load that week.');
+    } catch(err){ showError('Connection error — try again.'); }
+    loadDaysBtn.disabled = false; loadDaysBtn.textContent = "Load this week's days";
+  });
+
+  let templatesCache = [];
+  api('listWorkoutTemplates', {password: pw}).then(r => {
+    templateSelect.innerHTML = '<option value="">— New template —</option>';
+    if (r.ok){
+      templatesCache = r.templates;
+      r.templates.forEach(t => templateSelect.appendChild(el(`<option value="${t.id}">${t.name}</option>`)));
+    }
+  });
+  templateSelect.addEventListener('change', () => {
+    const id = Number(templateSelect.value);
+    const t = templatesCache.find(x => x.id === id);
+    if (t) populateTargetDayOptions(t.days);
+    else resetTargetDayOptions();
+  });
+
+  confirmBtn.addEventListener('click', async () => {
+    clearError();
+    const isClient = destKindSelect.value === 'client';
+    if (isClient && !clientDaysLoaded){
+      showError("Click \"Load this week's days\" first, so copying doesn't accidentally wipe out that week's other days.");
+      return;
+    }
+    const targetValue = targetDaySelect.value;
+    const mergedDay = mergeDayContent(targetValue === 'new' ? null : targetDaysCache[Number(targetValue)], sourceDay);
+    let mergedDays;
+    if (targetValue === 'new'){
+      mergedDays = [...targetDaysCache, mergedDay];
+    } else {
+      mergedDays = targetDaysCache.map((d, i) => (i === Number(targetValue) ? mergedDay : d));
+    }
+
+    confirmBtn.disabled = true; confirmBtn.textContent = 'Copying...';
+    try{
+      if (isClient){
+        const clientId = clientSelect.value;
+        const weekNumber = parseInt(weekInput.value, 10);
+        if (!clientId || !weekNumber || weekNumber < 1){ showError('Pick a client and a valid week number first.'); confirmBtn.disabled = false; confirmBtn.textContent = 'Copy'; return; }
+        const r = await api('saveWorkoutPlanForWeek', {password: pw, clientId, weekNumber, days: mergedDays});
+        if (r.ok){ overlay.remove(); alert('Day copied.'); } else showError('Could not save — try again.');
+      } else {
+        const id = Number(templateSelect.value);
+        const existing = templatesCache.find(x => x.id === id);
+        const name = existing ? existing.name : templateNameInput.value.trim();
+        if (!name){ showError('Pick an existing template, or type a name for the new one.'); confirmBtn.disabled = false; confirmBtn.textContent = 'Copy'; return; }
+        const r = await api('saveWorkoutTemplate', {password: pw, templateId: existing ? existing.id : null, name, days: mergedDays});
+        if (r.ok){ overlay.remove(); alert('Day copied.'); } else showError('Could not save — try again.');
+      }
+    } catch(err){ showError('Connection error — try again.'); }
+    confirmBtn.disabled = false; confirmBtn.textContent = 'Copy';
+  });
 }
 
 function openWorkoutPlanEditor(pw, clientId, weekNumber, days, onDone){
