@@ -177,6 +177,7 @@ function renderClientLogin(msg){
       const r = await api('clientLogin', {loginId});
       if (r.ok){ localStorage.setItem('oc_client_id', r.clientId); renderClientView(r.clientId); }
       else if (r.error === 'inactive') renderClientLogin('Your subscription is paused. Please contact your coach.');
+      else if (r.error === 'expired') renderClientLogin('Your subscription has expired. Contact me to renew 🙂');
       else renderClientLogin('Wrong code, try again');
     } catch(err){ renderConnectionError(() => renderClientLogin()); }
   }
@@ -193,7 +194,10 @@ async function renderClientView(clientId){
     data = await api('getClientPortal', {clientId});
     if (!data.ok){
       localStorage.removeItem('oc_client_id');
-      return renderClientLogin(data.error === 'inactive' ? 'Your subscription is paused. Please contact your coach.' : undefined);
+      let kickMsg;
+      if (data.error === 'inactive') kickMsg = 'Your subscription is paused. Please contact your coach.';
+      else if (data.error === 'expired') kickMsg = 'Your subscription has expired. Contact me to renew 🙂';
+      return renderClientLogin(kickMsg);
     }
   } catch(err){
     return renderConnectionError(() => renderClientView(clientId));
@@ -206,11 +210,17 @@ function clientLogout(){ localStorage.removeItem('oc_client_id'); renderClientLo
 
 function subscriptionCard(data){
   const dClass = data.daysRemaining <= 5 ? 'pill-danger' : (data.daysRemaining <= 10 ? 'pill-warn' : 'pill-ok');
+  // Reaching this card at all with daysRemaining <= 0 means the coach has
+  // granted this client an overdue override (setAllowOverdue) -- otherwise
+  // getClientPortal would already have kicked them out with the "expired"
+  // error before this ever renders. So the negative count here always means
+  // "overdue, but the coach let you stay in" -- not an error state to hide.
+  const daysLabel = data.daysRemaining > 0 ? data.daysRemaining + ' days left' : Math.abs(data.daysRemaining) + ' days overdue';
   return `
     <div class="card">
       <div class="row" style="justify-content:space-between;align-items:center;">
         <h3 style="margin:0;">${data.name}</h3>
-        <span class="pill ${dClass}">${data.daysRemaining > 0 ? data.daysRemaining + ' days left' : 'Subscription expired'}</span>
+        <span class="pill ${dClass}">${daysLabel}</span>
       </div>
       <p style="margin:6px 0 0;">Plan: ${data.plan === 'quarterly' ? 'Quarterly' : 'Monthly'} · Ends ${fmtDate(data.endDate)}</p>
     </div>
@@ -1249,19 +1259,30 @@ async function renderAdminDashboard(pw){
     const dClass = c.daysRemaining <= 5 ? 'pill-danger' : (c.daysRemaining <= 10 ? 'pill-warn' : 'pill-ok');
     const lastLogText = c.lastWorkoutLog ? `Last log: ${fmtDate(c.lastWorkoutLog)}` : 'No logs yet';
     const isActive = c.active !== false;
+    // Auto-expiry lock is only meaningful while the client isn't ALSO
+    // manually deactivated -- that already blocks them regardless, so don't
+    // show a second, redundant overdue control on top of it.
+    const isExpired = c.daysRemaining <= 0;
+    const showOverdueControl = isActive && isExpired;
+    const daysLabel = isExpired && c.allowOverdue ? c.daysRemaining + ' days' : (c.daysRemaining > 0 ? c.daysRemaining + ' days' : 'Expired');
+    const overdueBadgeHtml = showOverdueControl
+      ? (c.allowOverdue ? `<span class="pill pill-warn">⚠ Overdue Access</span>` : `<span class="pill pill-danger">🔒 Locked (Expired)</span>`)
+      : '';
     const card = el(`
       <div class="client-card${isActive ? '' : ' client-card-inactive'}" style="cursor:pointer;">
         <div class="client-card-head">
           <h3>${c.name}</h3>
-          <div class="row" style="gap:6px;">
+          <div class="row" style="gap:6px;flex-wrap:wrap;">
             <span class="pill ${isActive ? 'pill-ok' : 'pill-danger'}">${isActive ? '● Active' : '○ Inactive'}</span>
-            <span class="pill ${dClass}">${c.daysRemaining > 0 ? c.daysRemaining + ' days' : 'Expired'}</span>
+            <span class="pill ${dClass}">${daysLabel}</span>
+            ${overdueBadgeHtml}
           </div>
         </div>
         <p class="field-hint" style="margin:0 0 8px;">${planLabel(c.plan)} · Login ID: ${c.loginId} · ${lastLogText}</p>
         <div class="client-actions">
           <button class="btn btn-outline btn-sm edit-btn">Edit</button>
           <button class="btn btn-outline btn-sm toggle-active-btn">${isActive ? 'Deactivate' : 'Activate'}</button>
+          ${showOverdueControl ? `<button class="btn btn-outline btn-sm toggle-overdue-btn">${c.allowOverdue ? 'Lock Now' : 'Keep Active (Overdue)'}</button>` : ''}
           <button class="btn btn-outline btn-sm delete-btn" style="color:var(--danger);border-color:var(--danger);">Delete</button>
         </div>
       </div>
@@ -1271,6 +1292,12 @@ async function renderAdminDashboard(pw){
       e.stopPropagation();
       confirmToggleClientActive(pw, c.id, c.name, isActive, () => renderAdminDashboard(pw));
     });
+    if (showOverdueControl) {
+      card.querySelector('.toggle-overdue-btn').addEventListener('click', (e) => {
+        e.stopPropagation();
+        confirmToggleAllowOverdue(pw, c.id, c.name, !!c.allowOverdue, () => renderAdminDashboard(pw));
+      });
+    }
     card.querySelector('.delete-btn').addEventListener('click', (e) => { e.stopPropagation(); confirmDeleteClient(pw, c.id, c.name, () => renderAdminDashboard(pw)); });
     card.addEventListener('click', () => renderClientDetail(pw, c.id));
     grid.appendChild(card);
@@ -1373,6 +1400,23 @@ async function confirmToggleClientActive(pw, clientId, name, isCurrentlyActive, 
   else alert('Something went wrong, please try again.');
 }
 
+// Overdue-access override: separate from the manual Deactivate/Activate
+// above. Once a client's subscription runs out (daysRemaining <= 0),
+// clientLogin/getClientPortal lock them out automatically on their own --
+// "Keep Active (Overdue)" lets this SPECIFIC client keep using the app
+// anyway while overdue (their days-remaining then shows as a negative number
+// in red instead of "Expired"). Only ever shown/relevant while the client is
+// actually expired; a renewal resets it back off automatically.
+async function confirmToggleAllowOverdue(pw, clientId, name, isCurrentlyAllowed, onDone){
+  const msg = isCurrentlyAllowed
+    ? `Lock "${name}" now? Their subscription is overdue -- this will sign them out (or block their next login) until you renew them or allow overdue access again.`
+    : `Keep "${name}" active even though their subscription is overdue? They'll be able to keep using the app, and their days-remaining will show as a negative number until you renew them or lock them.`;
+  if (!confirm(msg)) return;
+  const r = await api('setAllowOverdue', {password: pw, clientId, allow: !isCurrentlyAllowed});
+  if (r.ok) onDone();
+  else alert('Something went wrong, please try again.');
+}
+
 // ---------------- client detail (admin) ----------------
 async function renderClientDetail(pw, clientId){
   app.innerHTML = '';
@@ -1388,14 +1432,22 @@ async function renderClientDetail(pw, clientId){
   const wrap = el(`<div class="wrap wide"></div>`);
   const dClass = c.daysRemaining <= 5 ? 'pill-danger' : (c.daysRemaining <= 10 ? 'pill-warn' : 'pill-ok');
   const cIsActive = c.active !== false;
+  const cIsExpired = c.daysRemaining <= 0;
+  const showOverdueControl = cIsActive && cIsExpired;
+  const cDaysLabel = cIsExpired && c.allowOverdue ? c.daysRemaining + ' days' : (c.daysRemaining > 0 ? c.daysRemaining + ' days left' : 'Expired');
+  const cOverdueBadgeHtml = showOverdueControl
+    ? (c.allowOverdue ? `<span class="pill pill-warn">⚠ Overdue Access</span>` : `<span class="pill pill-danger">🔒 Locked (Expired)</span>`)
+    : '';
   wrap.appendChild(el(`
     <div class="topbar">
       <div class="row" style="align-items:center;gap:12px;flex-wrap:wrap;">
         <button class="btn btn-outline btn-sm" id="back-btn">← Back</button>
         <h3 style="margin:0;">${c.name}</h3>
         <span class="pill ${cIsActive ? 'pill-ok' : 'pill-danger'}">${cIsActive ? '● Active' : '○ Inactive'}</span>
-        <span class="pill ${dClass}">${c.daysRemaining > 0 ? c.daysRemaining + ' days left' : 'Expired'}</span>
+        <span class="pill ${dClass}">${cDaysLabel}</span>
+        ${cOverdueBadgeHtml}
         <button class="btn btn-outline btn-sm" id="toggle-active-btn">${cIsActive ? 'Deactivate' : 'Activate'}</button>
+        ${showOverdueControl ? `<button class="btn btn-outline btn-sm" id="toggle-overdue-btn">${c.allowOverdue ? 'Lock Now' : 'Keep Active (Overdue)'}</button>` : ''}
       </div>
       <button class="btn btn-outline btn-sm" id="logout-btn">Logout</button>
     </div>
@@ -1405,6 +1457,11 @@ async function renderClientDetail(pw, clientId){
   wrap.querySelector('#toggle-active-btn').addEventListener('click', () => {
     confirmToggleClientActive(pw, clientId, c.name, cIsActive, () => renderClientDetail(pw, clientId));
   });
+  if (showOverdueControl) {
+    wrap.querySelector('#toggle-overdue-btn').addEventListener('click', () => {
+      confirmToggleAllowOverdue(pw, clientId, c.name, !!c.allowOverdue, () => renderClientDetail(pw, clientId));
+    });
+  }
 
   wrap.appendChild(el(`
     <div class="tabs">
@@ -2831,7 +2888,7 @@ function renderSubscriptionAdminTab(content, pw, clientId, c){
         <div class="detail-item"><div class="field-hint">Type</div><div class="num" style="font-size:16px;">${planLabel(c.plan)}</div></div>
         <div class="detail-item"><div class="field-hint">Subscription start</div><div class="num" style="font-size:16px;">${fmtDate(c.startDate)}</div></div>
         <div class="detail-item"><div class="field-hint">End date</div><div class="num" style="font-size:16px;">${fmtDate(c.endDate)}</div></div>
-        <div class="detail-item"><div class="field-hint">Days remaining</div><div class="num">${c.daysRemaining}</div></div>
+        <div class="detail-item"><div class="field-hint">Days remaining</div><div class="num" style="${c.daysRemaining <= 0 ? 'color:var(--danger);' : ''}">${c.daysRemaining}</div></div>
       </div>
       <div class="row" style="margin-top:10px;">
         <select id="renew-plan"><option value="monthly">Monthly</option><option value="quarterly">Quarterly</option></select>
