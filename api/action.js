@@ -102,6 +102,21 @@ async function setClientActive(pw, clientId, active) {
   return { ok: true };
 }
 
+// Separate from `active` (the manual Deactivate/Activate toggle above). This
+// is the override for the AUTOMATIC expiry lock: once a client's
+// daysRemaining hits 0 or below, clientLogin/getClientPortal block them on
+// their own (see below) with an "expired" error -- no coach action needed.
+// Setting allow_overdue=true for a specific client lets them keep using the
+// app anyway while overdue (the days-remaining number then shows negative,
+// in red, in the admin UI) until the coach locks them again or renews their
+// subscription (which resets allow_overdue to false -- see renewSubscription).
+async function setAllowOverdue(pw, clientId, allow) {
+  if (!checkPassword(pw)) return { ok: false, error: 'unauthorized' };
+  if (!clientId) return { ok: false, error: 'invalid_id' };
+  await sql`UPDATE clients SET allow_overdue = ${!!allow} WHERE id = ${clientId}`;
+  return { ok: true };
+}
+
 async function deleteClient(pw, clientId) {
   if (!checkPassword(pw)) return { ok: false, error: 'unauthorized' };
   if (!clientId) return { ok: false, error: 'invalid_id' };
@@ -124,7 +139,7 @@ function subscriptionFields(c) {
 async function listClients(pw) {
   if (!checkPassword(pw)) return { ok: false, error: 'unauthorized' };
   const rows = await sql`
-    SELECT id, login_id AS "loginId", name, phone, drive_link AS "driveLink", plan, start_date, total_weeks, active, created_at AS "createdAt"
+    SELECT id, login_id AS "loginId", name, phone, drive_link AS "driveLink", plan, start_date, total_weeks, active, allow_overdue AS "allowOverdue", created_at AS "createdAt"
     FROM clients ORDER BY created_at DESC
   `;
   const logRows = await sql`SELECT client_id AS "clientId", MAX(updated_at) AS "lastLog" FROM workout_logs GROUP BY client_id`;
@@ -134,7 +149,7 @@ async function listClients(pw) {
     ok: true,
     clients: rows.map(c => ({
       id: c.id, loginId: c.loginId, name: c.name, phone: c.phone, driveLink: c.driveLink || '',
-      active: c.active !== false, createdAt: c.createdAt, lastWorkoutLog: lastLogs[c.id] || null,
+      active: c.active !== false, allowOverdue: !!c.allowOverdue, createdAt: c.createdAt, lastWorkoutLog: lastLogs[c.id] || null,
       ...subscriptionFields(c),
     })),
   };
@@ -152,12 +167,23 @@ async function hasAssessmentOrCheckin(clientId) {
   return c.length > 0;
 }
 
+// True when a client's subscription period has run out AND the coach hasn't
+// granted them an overdue override (setAllowOverdue) -- see that function's
+// comment for the full picture. Manual deactivation (active=false) is checked
+// separately, before this, and always wins regardless of allow_overdue.
+function isAutoExpiredLocked(c) {
+  const { daysRemaining } = subscriptionFields(c);
+  return daysRemaining <= 0 && !c.allow_overdue;
+}
+
 async function clientLogin(loginId) {
   if (!loginId) return { ok: false, error: 'invalid_login_id' };
-  const rows = await sql`SELECT id, name, active FROM clients WHERE login_id = ${loginId}`;
+  const rows = await sql`SELECT id, name, active, allow_overdue, plan, start_date, total_weeks FROM clients WHERE login_id = ${loginId}`;
   if (!rows.length) return { ok: false, error: 'invalid_login_id' };
-  if (rows[0].active === false) return { ok: false, error: 'inactive' };
-  return { ok: true, clientId: rows[0].id, name: rows[0].name };
+  const c = rows[0];
+  if (c.active === false) return { ok: false, error: 'inactive' };
+  if (isAutoExpiredLocked(c)) return { ok: false, error: 'expired' };
+  return { ok: true, clientId: c.id, name: c.name };
 }
 
 async function getClientPortal(clientId) {
@@ -169,6 +195,10 @@ async function getClientPortal(clientId) {
   // them -- the client-side session id alone (persisted in localStorage since
   // update 33) is never enough to grant access.
   if (c.active === false) return { ok: false, error: 'inactive' };
+  // Same re-check, every portal load, for the automatic expiry lock: a client
+  // whose subscription runs out while they're already signed in gets kicked
+  // out on their next refresh too, unless the coach has set allow_overdue.
+  if (isAutoExpiredLocked(c)) return { ok: false, error: 'expired' };
   const has = await hasAssessmentOrCheckin(clientId);
   return {
     ok: true, name: c.name, driveLink: c.drive_link || '', hasAssessment: has,
@@ -185,6 +215,7 @@ async function getClientDetail(pw, clientId) {
   return {
     ok: true, id: c.id, loginId: c.login_id, name: c.name, phone: c.phone,
     driveLink: c.drive_link || '', hasAssessment: has, active: c.active !== false,
+    allowOverdue: !!c.allow_overdue,
     lastWorkoutLog: (logRows[0] && logRows[0].lastLog) || null,
     ...subscriptionFields(c),
   };
@@ -325,7 +356,11 @@ async function renewSubscription(pw, clientId, plan) {
   if (!c) return { ok: false, error: 'invalid_id' };
   const monthsAdded = MONTHS_PER_RENEWAL[plan] || 1;
   const newTotal = c.total_weeks + monthsAdded * MONTH_LEN;
-  await sql`UPDATE clients SET plan = ${plan}, start_date = ${todayStr()}, total_weeks = ${newTotal} WHERE id = ${clientId}`;
+  // allow_overdue is reset to false here: renewing always pushes daysRemaining
+  // back above 0, so any overdue override from before is no longer relevant --
+  // this just keeps a stale override from silently carrying into a FUTURE
+  // expiry the coach never actually looked at.
+  await sql`UPDATE clients SET plan = ${plan}, start_date = ${todayStr()}, total_weeks = ${newTotal}, allow_overdue = false WHERE id = ${clientId}`;
   return { ok: true, totalWeeks: newTotal, monthsAdded };
 }
 
@@ -951,6 +986,9 @@ module.exports = async (req, res) => {
         break;
       case 'setClientActive':
         out = await setClientActive(body.password, body.clientId, body.active);
+        break;
+      case 'setAllowOverdue':
+        out = await setAllowOverdue(body.password, body.clientId, body.allow);
         break;
       case 'listClients':
         out = await listClients(body.password);
