@@ -202,7 +202,7 @@ async function renderClientView(clientId){
   } catch(err){
     return renderConnectionError(() => renderClientView(clientId));
   }
-  if (!data.hasAssessment) return renderAssessmentView(clientId, data.name, data.driveLink);
+  if (!data.hasAssessment) return renderAssessmentView(clientId, data.name, data.driveLink, data.language);
   renderClientPortal(clientId, data);
 }
 
@@ -252,7 +252,7 @@ function renderClientPortal(clientId, data){
     [tabCheckin, tabWorkout, tabDiet].forEach(b => b.classList.remove('active'));
     tab.classList.add('active');
   }
-  tabCheckin.addEventListener('click', () => { activate(tabCheckin); renderCheckinTab(content, clientId, data.driveLink); });
+  tabCheckin.addEventListener('click', () => { activate(tabCheckin); renderCheckinTab(content, clientId, data.driveLink, data.language); });
   tabWorkout.addEventListener('click', () => { activate(tabWorkout); renderClientWorkoutTab(content, clientId); });
   tabDiet.addEventListener('click', () => { activate(tabDiet); renderClientDietTab(content, clientId); });
   renderClientDietTab(content, clientId);
@@ -284,7 +284,7 @@ function buildNumberScale(name, label, max, initial){
 // two-button Yes/No toggle (same visual style as the number/label scales above).
 // Fires a 'yesno-change' custom event (detail: 'yes'|'no') on the wrapper so a
 // caller can show/hide a conditional follow-up field.
-function buildYesNo(name, label, initial){
+function buildYesNo(name, label, initial, yesLabel, noLabel){
   const wrapper = el(`
     <div class="stack-sm">
       <div class="field-label">${label}</div>
@@ -294,7 +294,7 @@ function buildYesNo(name, label, initial){
   `);
   const scaleEl = wrapper.querySelector('.scale-row');
   const hidden = wrapper.querySelector(`input[name="${name}-val"]`);
-  [['yes','آه'], ['no','لأ']].forEach(([val, text]) => {
+  [['yes', yesLabel || 'آه'], ['no', noLabel || 'لأ']].forEach(([val, text]) => {
     const b = el(`<button type="button" class="scale-btn" style="min-width:56px;">${text}</button>`);
     if (initial === val) b.classList.add('sel');
     b.addEventListener('click', () => {
@@ -332,47 +332,83 @@ function buildScale(name, label, labels, initial){
 }
 
 // ---------------- assessment (first check-in) ----------------
-function renderAssessmentView(clientId, name, driveLink){
+// Bilingual (Dec 2026): which of these two blocks is used is picked by the
+// client's own `language` field (coach-set, Add/Edit Client) -- 'ar' is the
+// original/default text (unchanged from before this feature), 'en' is for a
+// foreign/non-Arabic-speaking client. Nothing else about the form (fields,
+// validation, submitAssessment payload) depends on language.
+const ASSESSMENT_TEXT = {
+  ar: {
+    dir: 'rtl', title: 'التقييم الأول', subtitle: 'كمّل البيانات دي قبل ما نبدأ',
+    photosLabel: 'الانبدي + صور جسمك (قدام / ورا / جنب)',
+    photosMissing: 'الكابتن لسه مضفّش لينك الصور — هيتضاف قريب.',
+    fullName: 'الاسم بالكامل', job: 'الوظيفة', age: 'السن', height: 'الطول (سم)',
+    weight: 'الوزن الحالي (كيلو)', medical: 'تاريخ مرضي / إصابات', goal: 'هدفك من البرنامج',
+    trainingDays: 'كام يوم في الأسبوع هتتمرن؟', supplements: 'مكملات غذائية متوفرة؟',
+    favFoods: 'أكلاتك المفضلة', dislikeFoods: 'أكلات مش بتحبها',
+    steps: 'متوسط عدد الخطوات اليومي', mealsPerDay: 'بتاكل كام وجبة في اليوم؟',
+    sleep: 'متوسط ساعات النوم في اليوم', trainedBefore: 'اتمرنت قبل كده؟',
+    trainedDuration: 'اتمرنت قد ايه متواصل بالتزام؟', yes: 'آه', no: 'لأ',
+    stressLevel: 'مستوى الضغط النفسي', stressLabels: ['هادي خالص','هادي','عادي','متوتر','متوتر جدًا'],
+    errRequired: 'من فضلك ملى كل الخانات.', submit: 'إرسال', submitting: 'بيتم الإرسال...',
+  },
+  en: {
+    dir: 'ltr', title: 'First Assessment', subtitle: "Fill this out before we start",
+    photosLabel: 'InBody + body photos (front / back / side)',
+    photosMissing: "Your coach hasn't added the photo link yet — it'll be added soon.",
+    fullName: 'Full name', job: 'Job', age: 'Age', height: 'Height (cm)',
+    weight: 'Current weight (kg)', medical: 'Medical history / injuries', goal: 'Your goal for the program',
+    trainingDays: 'How many days a week will you train?', supplements: 'Any supplements available?',
+    favFoods: 'Your favorite foods', dislikeFoods: 'Foods you dislike',
+    steps: 'Average daily step count', mealsPerDay: 'How many meals do you eat a day?',
+    sleep: 'Average hours of sleep per day', trainedBefore: 'Have you trained before?',
+    trainedDuration: 'How long did you train continuously, and how committed were you?', yes: 'Yes', no: 'No',
+    stressLevel: 'Stress level', stressLabels: ['Very calm','Calm','Normal','Stressed','Very stressed'],
+    errRequired: 'Please fill in all the fields.', submit: 'Submit', submitting: 'Submitting...',
+  },
+};
+
+function renderAssessmentView(clientId, name, driveLink, language){
+  const t = ASSESSMENT_TEXT[language === 'en' ? 'en' : 'ar'];
   app.innerHTML = '';
-  const wrap = el(`<div class="wrap" dir="rtl"><h2 style="text-align:center;">التقييم الأول</h2><p style="text-align:center;">كمّل البيانات دي قبل ما نبدأ</p></div>`);
+  const wrap = el(`<div class="wrap" dir="${t.dir}"><h2 style="text-align:center;">${t.title}</h2><p style="text-align:center;">${t.subtitle}</p></div>`);
   const form = el(`<form class="card stack"></form>`);
 
   form.appendChild(el(`
     <div class="stack-sm" style="background:var(--surface-2);border:1px solid var(--border);border-radius:10px;padding:14px;">
-      <div class="field-label">الانبدي + صور جسمك (قدام / ورا / جنب)</div>
+      <div class="field-label">${t.photosLabel}</div>
       ${driveLink
         ? `<a href="${driveLink}" target="_blank" rel="noopener" style="word-break:break-all;">${driveLink}</a>`
-        : `<p style="margin:0;">الكابتن لسه مضفّش لينك الصور — هيتضاف قريب.</p>`}
+        : `<p style="margin:0;">${t.photosMissing}</p>`}
     </div>
   `));
-  form.appendChild(el(`<div class="stack-sm"><div class="field-label">الاسم بالكامل</div><input type="text" id="a-fullname" required value="${name || ''}"></div>`));
-  form.appendChild(el(`<div class="stack-sm"><div class="field-label">الوظيفة</div><input type="text" id="a-job" required></div>`));
-  form.appendChild(el(`<div class="stack-sm"><div class="field-label">السن</div><input type="number" inputmode="numeric" step="1" min="10" max="100" id="a-age" required></div>`));
-  form.appendChild(el(`<div class="stack-sm"><div class="field-label">الطول (سم)</div><input type="number" inputmode="decimal" step="0.5" min="100" max="250" id="a-height" required></div>`));
-  form.appendChild(el(`<div class="stack-sm"><div class="field-label">الوزن الحالي (كيلو)</div><input type="number" inputmode="decimal" step="0.1" min="20" max="400" id="a-weight" required></div>`));
-  form.appendChild(el(`<div class="stack-sm"><div class="field-label">تاريخ مرضي / إصابات</div><textarea id="a-medical" required></textarea></div>`));
-  form.appendChild(el(`<div class="stack-sm"><div class="field-label">هدفك من البرنامج</div><textarea id="a-goal" required></textarea></div>`));
-  form.appendChild(buildNumberScale('trainingDays', 'كام يوم في الأسبوع هتتمرن؟', 6, null));
-  form.appendChild(el(`<div class="stack-sm"><div class="field-label">مكملات غذائية متوفرة؟</div><textarea id="a-supplements" required></textarea></div>`));
-  form.appendChild(el(`<div class="stack-sm"><div class="field-label">أكلاتك المفضلة</div><textarea id="a-favfoods" required></textarea></div>`));
-  form.appendChild(el(`<div class="stack-sm"><div class="field-label">أكلات مش بتحبها</div><textarea id="a-dislikefoods" required></textarea></div>`));
-  form.appendChild(el(`<div class="stack-sm"><div class="field-label">متوسط عدد الخطوات اليومي</div><input type="number" inputmode="numeric" step="100" min="0" id="a-steps" required></div>`));
-  form.appendChild(buildNumberScale('mealsPerDay', 'بتاكل كام وجبة في اليوم؟', 6, null));
-  form.appendChild(el(`<div class="stack-sm"><div class="field-label">متوسط ساعات النوم في اليوم</div><input type="number" inputmode="decimal" step="0.5" min="0" max="16" id="a-sleep" required></div>`));
-  const trainedBeforeWrap = buildYesNo('trainedBefore', 'اتمرنت قبل كده؟', null);
+  form.appendChild(el(`<div class="stack-sm"><div class="field-label">${t.fullName}</div><input type="text" id="a-fullname" required value="${name || ''}"></div>`));
+  form.appendChild(el(`<div class="stack-sm"><div class="field-label">${t.job}</div><input type="text" id="a-job" required></div>`));
+  form.appendChild(el(`<div class="stack-sm"><div class="field-label">${t.age}</div><input type="number" inputmode="numeric" step="1" min="10" max="100" id="a-age" required></div>`));
+  form.appendChild(el(`<div class="stack-sm"><div class="field-label">${t.height}</div><input type="number" inputmode="decimal" step="0.5" min="100" max="250" id="a-height" required></div>`));
+  form.appendChild(el(`<div class="stack-sm"><div class="field-label">${t.weight}</div><input type="number" inputmode="decimal" step="0.1" min="20" max="400" id="a-weight" required></div>`));
+  form.appendChild(el(`<div class="stack-sm"><div class="field-label">${t.medical}</div><textarea id="a-medical" required></textarea></div>`));
+  form.appendChild(el(`<div class="stack-sm"><div class="field-label">${t.goal}</div><textarea id="a-goal" required></textarea></div>`));
+  form.appendChild(buildNumberScale('trainingDays', t.trainingDays, 6, null));
+  form.appendChild(el(`<div class="stack-sm"><div class="field-label">${t.supplements}</div><textarea id="a-supplements" required></textarea></div>`));
+  form.appendChild(el(`<div class="stack-sm"><div class="field-label">${t.favFoods}</div><textarea id="a-favfoods" required></textarea></div>`));
+  form.appendChild(el(`<div class="stack-sm"><div class="field-label">${t.dislikeFoods}</div><textarea id="a-dislikefoods" required></textarea></div>`));
+  form.appendChild(el(`<div class="stack-sm"><div class="field-label">${t.steps}</div><input type="number" inputmode="numeric" step="100" min="0" id="a-steps" required></div>`));
+  form.appendChild(buildNumberScale('mealsPerDay', t.mealsPerDay, 6, null));
+  form.appendChild(el(`<div class="stack-sm"><div class="field-label">${t.sleep}</div><input type="number" inputmode="decimal" step="0.5" min="0" max="16" id="a-sleep" required></div>`));
+  const trainedBeforeWrap = buildYesNo('trainedBefore', t.trainedBefore, null, t.yes, t.no);
   form.appendChild(trainedBeforeWrap);
-  const trainedDurationWrap = el(`<div class="stack-sm" id="trained-duration-wrap" hidden><div class="field-label">اتمرنت قد ايه متواصل بالتزام؟</div><textarea id="a-trainedduration"></textarea></div>`);
+  const trainedDurationWrap = el(`<div class="stack-sm" id="trained-duration-wrap" hidden><div class="field-label">${t.trainedDuration}</div><textarea id="a-trainedduration"></textarea></div>`);
   form.appendChild(trainedDurationWrap);
   trainedBeforeWrap.addEventListener('yesno-change', (e) => {
     trainedDurationWrap.hidden = (e.detail !== 'yes');
     if (e.detail !== 'yes') form.querySelector('#a-trainedduration').value = '';
   });
-  const stressLabelsA = ['هادي خالص','هادي','عادي','متوتر','متوتر جدًا'];
-  form.appendChild(buildScale('stressLevel', 'مستوى الضغط النفسي', stressLabelsA, null));
+  form.appendChild(buildScale('stressLevel', t.stressLevel, t.stressLabels, null));
 
-  const errBox = el(`<p style="color:var(--danger);display:none;">من فضلك ملى كل الخانات.</p>`);
+  const errBox = el(`<p style="color:var(--danger);display:none;">${t.errRequired}</p>`);
   form.appendChild(errBox);
-  form.appendChild(el(`<button type="submit" class="btn btn-block">إرسال</button>`));
+  form.appendChild(el(`<button type="submit" class="btn btn-block">${t.submit}</button>`));
   wrap.appendChild(form);
   app.appendChild(wrap);
 
@@ -402,7 +438,7 @@ function renderAssessmentView(clientId, name, driveLink){
       errBox.style.display = 'block'; errBox.scrollIntoView({behavior:'smooth'}); return;
     }
     const btn = form.querySelector('button[type="submit"]');
-    btn.disabled = true; btn.textContent = 'بيتم الإرسال...';
+    btn.disabled = true; btn.textContent = t.submitting;
     try{
       const r = await api('submitAssessment', {
         clientId, fullName, job, age: Number(age), heightCm: Number(heightCm), weightKg: Number(weightKg),
@@ -411,13 +447,13 @@ function renderAssessmentView(clientId, name, driveLink){
         trainedDuration: trainedBefore === 'yes' ? trainedDuration : '',
         stressLevel: Number(stressLevel),
       });
-      if (r.ok) renderAssessmentSuccess(clientId, fullName.split(' ')[0] || name);
-      else { btn.disabled = false; btn.textContent = 'إرسال'; errBox.style.display = 'block'; }
-    } catch(err){ renderConnectionError(() => renderAssessmentView(clientId, name, driveLink)); }
+      if (r.ok) renderAssessmentSuccess(clientId, fullName.split(' ')[0] || name, driveLink, language);
+      else { btn.disabled = false; btn.textContent = t.submit; errBox.style.display = 'block'; }
+    } catch(err){ renderConnectionError(() => renderAssessmentView(clientId, name, driveLink, language)); }
   });
 }
 
-function renderAssessmentSuccess(clientId, firstName){
+function renderAssessmentSuccess(clientId, firstName, driveLink, language){
   app.innerHTML = '';
   app.appendChild(el(`
     <div class="wrap center-screen"><div class="card" style="text-align:center;max-width:380px;">
@@ -426,74 +462,166 @@ function renderAssessmentSuccess(clientId, firstName){
       <button class="btn btn-block" id="done-btn">Continue</button>
     </div></div>
   `));
-  // go straight into the portal -- no logout / re-entering the code required
-  app.querySelector('#done-btn').addEventListener('click', () => renderClientView(clientId));
+  // After this one-time thank-you, show the (also one-time) Movement
+  // Assessment screen before landing in the portal -- renderMovementAssessmentView
+  // itself skips straight to the portal if the coach hasn't set up any
+  // movements yet, so an empty list never blocks a client here.
+  app.querySelector('#done-btn').addEventListener('click', () => renderMovementAssessmentView(clientId, driveLink, language));
+}
+
+// ---------------- movement assessment (shown once, right after First Assessment) ----------------
+// Bilingual, same mechanism as ASSESSMENT_TEXT/CHECKIN_TEXT above. A single
+// global list of movements (name + YouTube link), managed by the coach from
+// the "Movement Assessment" button on the dashboard -- NOT per-client. The
+// client just watches each video and records themselves performing it, then
+// sends the recording through the same Drive link already shown in their
+// First Assessment -- no per-item tracking, nothing submitted from this screen.
+const MOVEMENT_TEXT = {
+  ar: {
+    dir: 'rtl', title: 'تقييم الحركة',
+    subtitle: 'قبل ما نبدأ، شوف الفيديوهات دي وصوّر نفسك وانت بتعمل كل حركة، وابعت الفيديو على نفس لينك الدرايف اللي بعتله صورك.',
+    driveLabel: 'لينك الدرايف', watch: 'فيديو', continueBtn: 'استمرار',
+  },
+  en: {
+    dir: 'ltr', title: 'Movement Assessment',
+    subtitle: 'Before we start, watch each video below, record yourself performing the movement, and send the video through the same Drive link you used for your photos.',
+    driveLabel: 'Drive link', watch: 'Video', continueBtn: 'Continue',
+  },
+};
+
+async function renderMovementAssessmentView(clientId, driveLink, language){
+  const t = MOVEMENT_TEXT[language === 'en' ? 'en' : 'ar'];
+  let items = [];
+  try{
+    const r = await api('getMovementAssessment', {});
+    if (r.ok) items = r.items;
+  } catch(err){ /* never block a client from reaching their portal over this screen */ }
+  if (!items.length) return renderClientView(clientId);
+
+  app.innerHTML = '';
+  const wrap = el(`<div class="wrap" dir="${t.dir}"><h2 style="text-align:center;">${t.title}</h2><p style="text-align:center;">${t.subtitle}</p></div>`);
+  const card = el(`<div class="card stack"></div>`);
+  if (driveLink){
+    card.appendChild(el(`
+      <div class="stack-sm" style="background:var(--surface-2);border:1px solid var(--border);border-radius:10px;padding:14px;">
+        <div class="field-label">${t.driveLabel}</div>
+        <a href="${driveLink}" target="_blank" rel="noopener" style="word-break:break-all;">${driveLink}</a>
+      </div>
+    `));
+  }
+  items.forEach(m => {
+    card.appendChild(el(`
+      <div class="stack-sm" style="border-top:1px solid var(--border);padding-top:10px;">
+        <div class="row" style="justify-content:space-between;align-items:center;">
+          <span>${m.name}</span>
+          ${m.videoLink ? `<a href="${m.videoLink}" target="_blank" rel="noopener" class="video-link-btn"><svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>${t.watch}</a>` : ''}
+        </div>
+        ${m.note ? `<p class="field-hint" style="margin:0;">${m.note}</p>` : ''}
+      </div>
+    `));
+  });
+  card.appendChild(el(`<button type="button" class="btn btn-block" id="movement-continue-btn" style="margin-top:6px;">${t.continueBtn}</button>`));
+  wrap.appendChild(card);
+  app.appendChild(wrap);
+  wrap.querySelector('#movement-continue-btn').addEventListener('click', () => renderClientView(clientId));
 }
 
 // ---------------- weekly check-in ----------------
-async function renderCheckinTab(content, clientId, driveLink){
+// Bilingual (Dec 2026) -- same mechanism as ASSESSMENT_TEXT above: the
+// client's own `language` field picks which block renders. 'ar' is the
+// original/default text, unchanged from before this feature.
+const CHECKIN_TEXT = {
+  ar: {
+    dir: 'rtl', photosLabel: 'صور جسمك (قدام / ورا / جنب)',
+    lastTitle: 'آخر متابعة اتسجلت ✓',
+    lastSummary: (k) => `الوزن: ${fmtNum(k.weight)} كيلو · النوم: ${fmtNum(k.sleepHours)} ساعة · الخطوات: ${fmtNum(k.steps)}`,
+    lastHint: 'ابعت المتابعة الجاية لما تخلص الأسبوع ده، عشان يتفتحلك الأسبوع اللي بعده.',
+    weight: 'الوزن الحالي (كيلو)', sleep: 'متوسط ساعات النوم في اليوم', sleepHint: 'تقريبًا، خلال الأسبوع اللي فات',
+    energyLabel: 'مستوى الطاقة العام', energyLabels: ['ضعيف جدًا','تحت المعدل','متوسط','كويس','ممتاز'],
+    dietLabel: 'مدى التزامك بالدايت', dietLabels: ['مخالف تمامًا','التزام ضعيف','التزام متوسط','التزام كويس','التزام كامل'],
+    stressLevel: 'مستوى الضغط النفسي', stressLabels: ['مرتاح خالص','مرتاح','عادي','متوتر','متوتر جدًا'],
+    steps: 'متوسط عدد الخطوات اليومي', problems: 'في مشاكل حصلت في التمرين أو الدايت الأسبوع ده؟',
+    notes: 'ملاحظات إضافية', notesOptional: '(اختياري)',
+    weekRatingLabel: 'قيّم أسبوعك', weekRatingLabels: ['أسبوع صعب جدًا','تحت المتوقع','متوسط','كويس','أسبوع ممتاز'],
+    errRequired: 'من فضلك ملى كل الخانات المطلوبة.', save: 'حفظ التعديلات', submit: 'إرسال المتابعة', saving: 'بيتم الحفظ...',
+  },
+  en: {
+    dir: 'ltr', photosLabel: 'Body photos (front / back / side)',
+    lastTitle: 'Latest check-in submitted ✓',
+    lastSummary: (k) => `Weight: ${fmtNum(k.weight)} kg · Sleep: ${fmtNum(k.sleepHours)} hrs · Steps: ${fmtNum(k.steps)}`,
+    lastHint: 'Submit your next check-in once this week is over, to unlock the next one.',
+    weight: 'Current weight (kg)', sleep: 'Average hours of sleep per day', sleepHint: 'Roughly, over the past week',
+    energyLabel: 'Overall energy level', energyLabels: ['Very low','Below average','Average','Good','Excellent'],
+    dietLabel: 'Diet adherence', dietLabels: ['Not following at all','Poor adherence','Average adherence','Good adherence','Full adherence'],
+    stressLevel: 'Stress level', stressLabels: ['Very relaxed','Relaxed','Normal','Stressed','Very stressed'],
+    steps: 'Average daily step count', problems: 'Any issues with training or diet this week?',
+    notes: 'Additional notes', notesOptional: '(optional)',
+    weekRatingLabel: 'Rate your week', weekRatingLabels: ['Very tough week','Below expectations','Average','Good','Excellent week'],
+    errRequired: 'Please fill in all required fields.', save: 'Save changes', submit: 'Submit check-in', saving: 'Saving...',
+  },
+};
+
+async function renderCheckinTab(content, clientId, driveLink, language){
+  const t = CHECKIN_TEXT[language === 'en' ? 'en' : 'ar'];
   content.innerHTML = '';
   content.appendChild(el(`<div class="center-screen" style="min-height:160px;"><div class="spinner"></div></div>`));
   let res;
   try{ res = await api('getMyCheckin', {clientId}); }
-  catch(err){ return renderConnectionError(() => renderCheckinTab(content, clientId, driveLink)); }
+  catch(err){ return renderConnectionError(() => renderCheckinTab(content, clientId, driveLink, language)); }
   content.innerHTML = '';
 
   if (res.exists && !res.canSubmit){
     const k = res.data;
     if (driveLink){
       content.appendChild(el(`
-        <div class="stack-sm" style="background:var(--surface-2);border:1px solid var(--border);border-radius:10px;padding:14px;margin-bottom:12px;" dir="rtl">
-          <div class="field-label">صور جسمك (قدام / ورا / جنب)</div>
+        <div class="stack-sm" style="background:var(--surface-2);border:1px solid var(--border);border-radius:10px;padding:14px;margin-bottom:12px;" dir="${t.dir}">
+          <div class="field-label">${t.photosLabel}</div>
           <a href="${driveLink}" target="_blank" rel="noopener" style="word-break:break-all;">${driveLink}</a>
         </div>
       `));
     }
     content.appendChild(el(`
-      <div class="card" style="text-align:center;" dir="rtl">
-        <h3>آخر متابعة اتسجلت ✓</h3>
-        <p>الوزن: ${fmtNum(k.weight)} كيلو · النوم: ${fmtNum(k.sleepHours)} ساعة · الخطوات: ${fmtNum(k.steps)}</p>
-        <p class="field-hint">ابعت المتابعة الجاية لما تخلص الأسبوع ده، عشان يتفتحلك الأسبوع اللي بعده.</p>
+      <div class="card" style="text-align:center;" dir="${t.dir}">
+        <h3>${t.lastTitle}</h3>
+        <p>${t.lastSummary(k)}</p>
+        <p class="field-hint">${t.lastHint}</p>
       </div>
     `));
     return;
   }
-  renderCheckinForm(content, clientId, driveLink, null);
+  renderCheckinForm(content, clientId, driveLink, null, language);
 }
 
-function renderCheckinForm(content, clientId, driveLink, existing){
+function renderCheckinForm(content, clientId, driveLink, existing, language){
+  const t = CHECKIN_TEXT[language === 'en' ? 'en' : 'ar'];
   content.innerHTML = '';
-  const form = el(`<form class="card stack" dir="rtl"></form>`);
+  const form = el(`<form class="card stack" dir="${t.dir}"></form>`);
 
   if (driveLink){
     form.appendChild(el(`
       <div class="stack-sm" style="background:var(--surface-2);border:1px solid var(--border);border-radius:10px;padding:14px;">
-        <div class="field-label">صور جسمك (قدام / ورا / جنب)</div>
+        <div class="field-label">${t.photosLabel}</div>
         <a href="${driveLink}" target="_blank" rel="noopener" style="word-break:break-all;">${driveLink}</a>
       </div>
     `));
   }
 
-  form.appendChild(el(`<div class="stack-sm"><div class="field-label">الوزن الحالي (كيلو)</div><input type="number" inputmode="decimal" step="0.1" min="20" max="400" id="f-weight" required value="${existing ? existing.weight : ''}"></div>`));
-  form.appendChild(el(`<div class="stack-sm"><div class="field-label">متوسط ساعات النوم في اليوم</div><div class="field-hint">تقريبًا، خلال الأسبوع اللي فات</div><input type="number" inputmode="decimal" step="0.5" min="0" max="16" id="f-sleep" required value="${existing ? existing.sleepHours : ''}"></div>`));
+  form.appendChild(el(`<div class="stack-sm"><div class="field-label">${t.weight}</div><input type="number" inputmode="decimal" step="0.1" min="20" max="400" id="f-weight" required value="${existing ? existing.weight : ''}"></div>`));
+  form.appendChild(el(`<div class="stack-sm"><div class="field-label">${t.sleep}</div><div class="field-hint">${t.sleepHint}</div><input type="number" inputmode="decimal" step="0.5" min="0" max="16" id="f-sleep" required value="${existing ? existing.sleepHours : ''}"></div>`));
 
-  const energyLabels = ['ضعيف جدًا','تحت المعدل','متوسط','كويس','ممتاز'];
-  form.appendChild(buildScale('energy', 'مستوى الطاقة العام', energyLabels, existing ? existing.energy : null));
-  const dietLabels = ['مخالف تمامًا','التزام ضعيف','التزام متوسط','التزام كويس','التزام كامل'];
-  form.appendChild(buildScale('diet', 'مدى التزامك بالدايت', dietLabels, existing ? existing.diet : null));
-  const stressLabelsW = ['مرتاح خالص','مرتاح','عادي','متوتر','متوتر جدًا'];
-  form.appendChild(buildScale('stressLevel', 'مستوى الضغط النفسي', stressLabelsW, existing ? existing.stressLevel : null));
+  form.appendChild(buildScale('energy', t.energyLabel, t.energyLabels, existing ? existing.energy : null));
+  form.appendChild(buildScale('diet', t.dietLabel, t.dietLabels, existing ? existing.diet : null));
+  form.appendChild(buildScale('stressLevel', t.stressLevel, t.stressLabels, existing ? existing.stressLevel : null));
 
-  form.appendChild(el(`<div class="stack-sm"><div class="field-label">متوسط عدد الخطوات اليومي</div><input type="number" inputmode="numeric" step="100" min="0" id="f-steps" required value="${existing && existing.steps ? existing.steps : ''}"></div>`));
-  form.appendChild(el(`<div class="stack-sm"><div class="field-label">في مشاكل حصلت في التمرين أو الدايت الأسبوع ده؟</div><textarea id="f-problems">${existing ? (existing.problems||'') : ''}</textarea></div>`));
-  form.appendChild(el(`<div class="stack-sm"><div class="field-label">ملاحظات إضافية <span class="field-hint">(اختياري)</span></div><textarea id="f-notes">${existing ? (existing.notes||'') : ''}</textarea></div>`));
+  form.appendChild(el(`<div class="stack-sm"><div class="field-label">${t.steps}</div><input type="number" inputmode="numeric" step="100" min="0" id="f-steps" required value="${existing && existing.steps ? existing.steps : ''}"></div>`));
+  form.appendChild(el(`<div class="stack-sm"><div class="field-label">${t.problems}</div><textarea id="f-problems">${existing ? (existing.problems||'') : ''}</textarea></div>`));
+  form.appendChild(el(`<div class="stack-sm"><div class="field-label">${t.notes} <span class="field-hint">${t.notesOptional}</span></div><textarea id="f-notes">${existing ? (existing.notes||'') : ''}</textarea></div>`));
 
-  const ratingLabels = ['أسبوع صعب جدًا','تحت المتوقع','متوسط','كويس','أسبوع ممتاز'];
-  form.appendChild(buildScale('weekRating', 'قيّم أسبوعك', ratingLabels, existing ? existing.weekRating : null));
+  form.appendChild(buildScale('weekRating', t.weekRatingLabel, t.weekRatingLabels, existing ? existing.weekRating : null));
 
-  const errBox = el(`<p style="color:var(--danger);display:none;">من فضلك ملى كل الخانات المطلوبة.</p>`);
+  const errBox = el(`<p style="color:var(--danger);display:none;">${t.errRequired}</p>`);
   form.appendChild(errBox);
-  form.appendChild(el(`<button type="submit" class="btn btn-block">${existing ? 'حفظ التعديلات' : 'إرسال المتابعة'}</button>`));
+  form.appendChild(el(`<button type="submit" class="btn btn-block">${existing ? t.save : t.submit}</button>`));
   content.appendChild(form);
 
   form.addEventListener('submit', async (e) => {
@@ -512,15 +640,15 @@ function renderCheckinForm(content, clientId, driveLink, existing){
       errBox.style.display = 'block'; errBox.scrollIntoView({behavior:'smooth'}); return;
     }
     const btn = form.querySelector('button[type="submit"]');
-    btn.disabled = true; btn.textContent = 'بيتم الحفظ...';
+    btn.disabled = true; btn.textContent = t.saving;
     try{
       const r = await api('submitCheckin', {
         clientId, weight: Number(weight), sleepHours: Number(sleepHours), energy: Number(energy),
         diet: Number(diet), stressLevel: Number(stressLevel), steps: Number(steps), problems, notes, weekRating: Number(weekRating),
       });
-      if (r.ok || r.error === 'already_submitted' || r.error === 'too_soon') renderCheckinTab(content, clientId, driveLink);
-      else { btn.disabled = false; btn.textContent = existing ? 'حفظ التعديلات' : 'إرسال المتابعة'; }
-    } catch(err){ renderConnectionError(() => renderCheckinForm(content, clientId, driveLink, existing)); }
+      if (r.ok || r.error === 'already_submitted' || r.error === 'too_soon') renderCheckinTab(content, clientId, driveLink, language);
+      else { btn.disabled = false; btn.textContent = existing ? t.save : t.submit; }
+    } catch(err){ renderConnectionError(() => renderCheckinForm(content, clientId, driveLink, existing, language)); }
   });
 }
 
@@ -1248,6 +1376,7 @@ async function renderAdminDashboard(pw){
     <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:14px;">
       <h2 style="margin:0;">Your Clients (${clients.length})</h2>
       <div class="row">
+        <button class="btn btn-outline btn-sm" id="movement-assessment-btn">Movement Assessment</button>
         <button class="btn btn-outline btn-sm" id="templates-btn">Plan Templates</button>
         <button class="btn btn-sm" id="add-client-btn">+ Add Client</button>
       </div>
@@ -1278,7 +1407,7 @@ async function renderAdminDashboard(pw){
             ${overdueBadgeHtml}
           </div>
         </div>
-        <p class="field-hint" style="margin:0 0 8px;">${planLabel(c.plan)} · Login ID: ${c.loginId} · ${lastLogText}</p>
+        <p class="field-hint" style="margin:0 0 8px;">${planLabel(c.plan)} · Login ID: ${c.loginId}${c.language === 'en' ? ' · EN form' : ''} · ${lastLogText}</p>
         <div class="client-actions">
           <button class="btn btn-outline btn-sm edit-btn">Edit</button>
           <button class="btn btn-outline btn-sm toggle-active-btn">${isActive ? 'Deactivate' : 'Activate'}</button>
@@ -1306,6 +1435,7 @@ async function renderAdminDashboard(pw){
   app.appendChild(wrap);
   wrap.querySelector('#add-client-btn').addEventListener('click', () => openAddClientModal(pw, () => renderAdminDashboard(pw)));
   wrap.querySelector('#templates-btn').addEventListener('click', () => renderTemplatesLibrary(pw));
+  wrap.querySelector('#movement-assessment-btn').addEventListener('click', () => openMovementAssessmentModal(pw));
 }
 
 // `protect` guards editors with a lot of typed-in data (workout plan / plan
@@ -1336,6 +1466,10 @@ function openAddClientModal(pw, onDone){
         <select id="nc-plan"><option value="monthly">Monthly (4 weeks)</option><option value="quarterly">Quarterly (12 weeks)</option></select>
       </div>
       <div class="stack-sm"><div class="field-label">Drive link (optional)</div><input type="text" id="nc-drive" placeholder="https://drive.google.com/..."></div>
+      <div class="stack-sm"><div class="field-label">Client language</div>
+        <div class="field-hint">Which language the First Assessment and weekly Check-in forms show to this client. Everything else in their portal stays English either way.</div>
+        <select id="nc-language"><option value="ar">Arabic (default)</option><option value="en">English (foreign client)</option></select>
+      </div>
       <div class="row">
         <button class="btn" id="nc-save">Save</button>
         <button class="btn btn-outline" id="nc-cancel">Cancel</button>
@@ -1348,8 +1482,9 @@ function openAddClientModal(pw, onDone){
     const phone = overlay.querySelector('#nc-phone').value;
     const plan = overlay.querySelector('#nc-plan').value;
     const driveLink = overlay.querySelector('#nc-drive').value;
+    const language = overlay.querySelector('#nc-language').value;
     if (!name) return;
-    const r = await api('addClient', {password: pw, name, phone, plan, driveLink});
+    const r = await api('addClient', {password: pw, name, phone, plan, driveLink, language});
     if (r.ok){ overlay.remove(); onDone(); }
   });
 }
@@ -1361,6 +1496,13 @@ function openEditClientModal(pw, client, onDone){
       <div class="stack-sm"><div class="field-label">Name</div><input type="text" id="ec-name" value="${client.name || ''}"></div>
       <div class="stack-sm"><div class="field-label">Phone number</div><input type="tel" id="ec-phone" value="${client.phone || ''}"></div>
       <div class="stack-sm"><div class="field-label">Drive link</div><input type="text" id="ec-drive" value="${client.driveLink || ''}"></div>
+      <div class="stack-sm"><div class="field-label">Client language</div>
+        <div class="field-hint">Which language the First Assessment and weekly Check-in forms show to this client. Everything else in their portal stays English either way.</div>
+        <select id="ec-language">
+          <option value="ar"${client.language !== 'en' ? ' selected' : ''}>Arabic (default)</option>
+          <option value="en"${client.language === 'en' ? ' selected' : ''}>English (foreign client)</option>
+        </select>
+      </div>
       <div class="row">
         <button class="btn" id="ec-save">Save</button>
         <button class="btn btn-outline" id="ec-cancel">Cancel</button>
@@ -1372,8 +1514,9 @@ function openEditClientModal(pw, client, onDone){
     const name = overlay.querySelector('#ec-name').value;
     const phone = overlay.querySelector('#ec-phone').value;
     const driveLink = overlay.querySelector('#ec-drive').value;
+    const language = overlay.querySelector('#ec-language').value;
     if (!name) return;
-    const r = await api('updateClient', {password: pw, clientId: client.id, name, phone, driveLink});
+    const r = await api('updateClient', {password: pw, clientId: client.id, name, phone, driveLink, language});
     if (r.ok){ overlay.remove(); onDone(); }
   });
 }
@@ -2082,6 +2225,74 @@ function readStretchRows(container){
     if (name) out.push({ name, videoLink: row.querySelector('.s-video').value });
   });
   return out;
+}
+// movement row: same shape as a stretch row (name + optional video link) --
+// used only inside the Movement Assessment library editor further down, a
+// single GLOBAL list (not per-client, not per-day), so it gets its own
+// builder with distinct classes rather than reusing buildStretchRow.
+function buildMovementRow(container, m){
+  const row = el(`
+    <div class="stack-sm movement-row" style="border:1px solid var(--border);border-radius:10px;padding:10px;">
+      <div class="row" style="align-items:center;">
+        <input type="text" class="mv-name" placeholder="Movement name (e.g. Bodyweight Squat)" value="${(m && m.name) || ''}" style="flex:2;">
+        <button type="button" class="icon-btn move-up-row" title="Move up">↑</button>
+        <button type="button" class="icon-btn move-down-row" title="Move down">↓</button>
+        <button type="button" class="icon-btn remove-row">×</button>
+      </div>
+      <input type="text" class="mv-video" placeholder="YouTube link" value="${(m && m.videoLink) || ''}">
+      <textarea class="mv-note" placeholder="Note for the client (optional) — e.g. form cues, what to watch for">${(m && m.note) || ''}</textarea>
+    </div>
+  `);
+  row.querySelector('.remove-row').addEventListener('click', () => row.remove());
+  row.querySelector('.move-up-row').addEventListener('click', () => {
+    const prev = row.previousElementSibling;
+    if (prev) row.parentNode.insertBefore(row, prev);
+  });
+  row.querySelector('.move-down-row').addEventListener('click', () => {
+    const next = row.nextElementSibling;
+    if (next) row.parentNode.insertBefore(next, row);
+  });
+  container.appendChild(row);
+  return row;
+}
+function readMovementRows(container){
+  const out = [];
+  container.querySelectorAll('.movement-row').forEach(row => {
+    const name = row.querySelector('.mv-name').value;
+    if (name) out.push({ name, videoLink: row.querySelector('.mv-video').value, note: row.querySelector('.mv-note').value });
+  });
+  return out;
+}
+// Movement Assessment is a single GLOBAL list (not per-client, see
+// sanitizeMovementItems in action.js) -- shown to every client once, right
+// after they submit their First Assessment. The coach manages it here.
+function openMovementAssessmentModal(pw){
+  const overlay = openModal(`
+    <h3>Movement Assessment</h3>
+    <p class="field-hint">Shown to every client once, right after they submit their First Assessment. Add the movements you want them to record themselves doing, each with a YouTube link demonstrating it.</p>
+    <div id="mv-rows" class="stack-sm"><p class="field-hint">Loading…</p></div>
+    <button type="button" class="btn btn-outline btn-sm" id="mv-add-row">+ Add Movement</button>
+    <div class="row" style="margin-top:14px;">
+      <button class="btn" id="mv-save-btn">Save</button>
+      <button class="btn btn-outline" id="mv-cancel-btn">Close</button>
+    </div>
+  `, false, true);
+  const rowsWrap = overlay.querySelector('#mv-rows');
+  overlay.querySelector('#mv-add-row').addEventListener('click', () => buildMovementRow(rowsWrap, null));
+  overlay.querySelector('#mv-cancel-btn').addEventListener('click', () => overlay.remove());
+  overlay.querySelector('#mv-save-btn').addEventListener('click', async () => {
+    const btn = overlay.querySelector('#mv-save-btn');
+    btn.disabled = true; btn.textContent = 'Saving...';
+    const items = readMovementRows(rowsWrap);
+    const r = await api('saveMovementAssessment', {password: pw, items});
+    btn.disabled = false; btn.textContent = 'Save';
+    if (r.ok) overlay.remove();
+  });
+  (async () => {
+    const r = await api('getMovementAssessment', {});
+    rowsWrap.innerHTML = '';
+    (r.ok ? r.items : []).forEach(m => buildMovementRow(rowsWrap, m));
+  })();
 }
 // cardio row: fixed cardio list, coach-authored only (name = cardio type typed in freely, e.g. "Running")
 function buildCardioRow(container, c){
