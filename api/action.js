@@ -70,15 +70,28 @@ async function generateLoginId() {
 
 // ---------- Clients ----------
 
-async function addClient(pw, name, phone, plan, driveLink) {
+// Client-facing language: controls which language the First Assessment and
+// weekly Check-in forms (the only two forms the client fills in themselves)
+// render in -- 'ar' (Arabic, the original/default -- every pre-existing
+// client stays Arabic after the migration) or 'en' (for a foreign/
+// non-Arabic-speaking client). Set per client by the coach (Add/Edit Client),
+// never inferred automatically. Everything else in the client portal
+// (Workout/Diet tabs, subscription card, lock screens) was already English
+// for every client and is NOT affected by this field.
+function sanitizeLanguage(language) {
+  return language === 'en' ? 'en' : 'ar';
+}
+
+async function addClient(pw, name, phone, plan, driveLink, language) {
   if (!checkPassword(pw)) return { ok: false, error: 'unauthorized' };
   if (!name) return { ok: false, error: 'invalid_input' };
   const safePlan = PLAN_WEEKS[plan] ? plan : 'monthly';
   const loginId = await generateLoginId();
   const totalWeeks = PLAN_WEEKS[safePlan];
+  const safeLanguage = sanitizeLanguage(language);
   const rows = await sql`
-    INSERT INTO clients (login_id, name, phone, drive_link, plan, start_date, total_weeks)
-    VALUES (${loginId}, ${name}, ${phone || null}, ${driveLink || null}, ${safePlan}, ${todayStr()}, ${totalWeeks})
+    INSERT INTO clients (login_id, name, phone, drive_link, plan, start_date, total_weeks, language)
+    VALUES (${loginId}, ${name}, ${phone || null}, ${driveLink || null}, ${safePlan}, ${todayStr()}, ${totalWeeks}, ${safeLanguage})
     RETURNING id, login_id AS "loginId"
   `;
   return { ok: true, clientId: rows[0].id, loginId: rows[0].loginId };
@@ -89,7 +102,7 @@ async function updateClient(pw, clientId, body) {
   if (!clientId) return { ok: false, error: 'invalid_id' };
   if (!body.name) return { ok: false, error: 'invalid_input' };
   await sql`
-    UPDATE clients SET name = ${body.name}, phone = ${body.phone || null}, drive_link = ${body.driveLink || null}
+    UPDATE clients SET name = ${body.name}, phone = ${body.phone || null}, drive_link = ${body.driveLink || null}, language = ${sanitizeLanguage(body.language)}
     WHERE id = ${clientId}
   `;
   return { ok: true };
@@ -139,7 +152,7 @@ function subscriptionFields(c) {
 async function listClients(pw) {
   if (!checkPassword(pw)) return { ok: false, error: 'unauthorized' };
   const rows = await sql`
-    SELECT id, login_id AS "loginId", name, phone, drive_link AS "driveLink", plan, start_date, total_weeks, active, allow_overdue AS "allowOverdue", created_at AS "createdAt"
+    SELECT id, login_id AS "loginId", name, phone, drive_link AS "driveLink", plan, start_date, total_weeks, active, allow_overdue AS "allowOverdue", language, created_at AS "createdAt"
     FROM clients ORDER BY created_at DESC
   `;
   const logRows = await sql`SELECT client_id AS "clientId", MAX(updated_at) AS "lastLog" FROM workout_logs GROUP BY client_id`;
@@ -149,7 +162,8 @@ async function listClients(pw) {
     ok: true,
     clients: rows.map(c => ({
       id: c.id, loginId: c.loginId, name: c.name, phone: c.phone, driveLink: c.driveLink || '',
-      active: c.active !== false, allowOverdue: !!c.allowOverdue, createdAt: c.createdAt, lastWorkoutLog: lastLogs[c.id] || null,
+      active: c.active !== false, allowOverdue: !!c.allowOverdue, language: c.language || 'ar',
+      createdAt: c.createdAt, lastWorkoutLog: lastLogs[c.id] || null,
       ...subscriptionFields(c),
     })),
   };
@@ -178,7 +192,7 @@ function isAutoExpiredLocked(c) {
 
 async function clientLogin(loginId) {
   if (!loginId) return { ok: false, error: 'invalid_login_id' };
-  const rows = await sql`SELECT id, name, active, allow_overdue, plan, start_date, total_weeks FROM clients WHERE login_id = ${loginId}`;
+  const rows = await sql`SELECT id, name, active, allow_overdue, plan, start_date, total_weeks, language FROM clients WHERE login_id = ${loginId}`;
   if (!rows.length) return { ok: false, error: 'invalid_login_id' };
   const c = rows[0];
   if (c.active === false) return { ok: false, error: 'inactive' };
@@ -202,6 +216,7 @@ async function getClientPortal(clientId) {
   const has = await hasAssessmentOrCheckin(clientId);
   return {
     ok: true, name: c.name, driveLink: c.drive_link || '', hasAssessment: has,
+    language: c.language || 'ar',
     ...subscriptionFields(c),
   };
 }
@@ -215,7 +230,7 @@ async function getClientDetail(pw, clientId) {
   return {
     ok: true, id: c.id, loginId: c.login_id, name: c.name, phone: c.phone,
     driveLink: c.drive_link || '', hasAssessment: has, active: c.active !== false,
-    allowOverdue: !!c.allow_overdue,
+    allowOverdue: !!c.allow_overdue, language: c.language || 'ar',
     lastWorkoutLog: (logRows[0] && logRows[0].lastLog) || null,
     ...subscriptionFields(c),
   };
@@ -453,6 +468,24 @@ function sanitizeStretches(raw) {
   return {
     items: sanitizeStretchItems(obj.items),
   };
+}
+
+// Movement Assessment (Dec 2026): a single list of movements (name + YouTube
+// link) shown to EVERY client once, right after they submit their First
+// Assessment -- not per-client (the coach manages one shared list), and
+// display-only: the client just watches each video and records themselves
+// performing the movement, then sends the recording through the same Drive
+// link already used for their assessment photos. No per-item "done" tracking
+// in the app -- same lightweight row shape as a stretch item.
+// note (Dec 2026): optional free-text per movement, e.g. form cues or things
+// to watch for -- shown under the movement's name on the client's screen.
+function sanitizeMovementItems(list) {
+  if (!Array.isArray(list)) return [];
+  return list.slice(0, 40).map(m => ({
+    name: String((m && m.name) || '').slice(0, 120),
+    videoLink: String((m && m.videoLink) || '').slice(0, 500),
+    note: String((m && m.note) || '').slice(0, 500),
+  })).filter(m => m.name);
 }
 
 // cardio is a fixed list the coach fills in once (not logged/edited weekly by
@@ -781,6 +814,28 @@ async function deleteStretchTemplate(pw, templateId) {
   return { ok: true };
 }
 
+// ---------- Movement Assessment (single global list, row id always 1 -- see
+// sanitizeMovementItems above). Reading it needs no password: it's shown to
+// every client right after their First Assessment, before they're even in
+// the authenticated client portal flow, and it carries no sensitive data
+// (just coach-authored movement names and public YouTube links). ----------
+
+async function getMovementAssessment() {
+  const rows = await sql`SELECT items FROM movement_assessment WHERE id = 1`;
+  return { ok: true, items: rows.length ? sanitizeMovementItems(rows[0].items) : [] };
+}
+
+async function saveMovementAssessment(pw, items) {
+  if (!checkPassword(pw)) return { ok: false, error: 'unauthorized' };
+  const cleanItems = sanitizeMovementItems(items);
+  await sql`
+    INSERT INTO movement_assessment (id, items, updated_at)
+    VALUES (1, ${JSON.stringify(cleanItems)}::jsonb, now())
+    ON CONFLICT (id) DO UPDATE SET items = EXCLUDED.items, updated_at = now()
+  `;
+  return { ok: true, items: cleanItems };
+}
+
 // Returns a full week: every day in that week's plan, each with its own
 // exercises/warmup/cardio PLUS that day's logged data ("data", parallel to
 // that day's exercises) -- one round trip gives the whole week, since a
@@ -976,7 +1031,7 @@ module.exports = async (req, res) => {
         out = await clientLogin(body.loginId);
         break;
       case 'addClient':
-        out = await addClient(body.password, body.name, body.phone, body.plan, body.driveLink);
+        out = await addClient(body.password, body.name, body.phone, body.plan, body.driveLink, body.language);
         break;
       case 'updateClient':
         out = await updateClient(body.password, body.clientId, body);
@@ -1088,6 +1143,12 @@ module.exports = async (req, res) => {
         break;
       case 'getMyDietPlan':
         out = await getMyDietPlan(body.clientId);
+        break;
+      case 'getMovementAssessment':
+        out = await getMovementAssessment();
+        break;
+      case 'saveMovementAssessment':
+        out = await saveMovementAssessment(body.password, body.items);
         break;
       default:
         out = { ok: false, error: 'unknown_action' };
