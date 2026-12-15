@@ -447,7 +447,7 @@ function renderAssessmentView(clientId, name, driveLink, language){
         trainedDuration: trainedBefore === 'yes' ? trainedDuration : '',
         stressLevel: Number(stressLevel),
       });
-      if (r.ok) renderAssessmentSuccess(clientId, fullName.split(' ')[0] || name, driveLink, language);
+      if (r.ok) renderMovementAssessmentView(clientId, fullName.split(' ')[0] || name, driveLink, language);
       else { btn.disabled = false; btn.textContent = t.submit; errBox.style.display = 'block'; }
     } catch(err){ renderConnectionError(() => renderAssessmentView(clientId, name, driveLink, language)); }
   });
@@ -462,11 +462,12 @@ function renderAssessmentSuccess(clientId, firstName, driveLink, language){
       <button class="btn btn-block" id="done-btn">Continue</button>
     </div></div>
   `));
-  // After this one-time thank-you, show the (also one-time) Movement
-  // Assessment screen before landing in the portal -- renderMovementAssessmentView
-  // itself skips straight to the portal if the coach hasn't set up any
-  // movements yet, so an empty list never blocks a client here.
-  app.querySelector('#done-btn').addEventListener('click', () => renderMovementAssessmentView(clientId, driveLink, language));
+  // This thank-you screen now comes AFTER the (also one-time) Movement
+  // Assessment screen -- renderAssessmentView's submit handler goes straight
+  // to renderMovementAssessmentView, which lands here once the client hits
+  // its own Continue button (or skips straight here if the coach hasn't set
+  // up any movements yet -- see renderMovementAssessmentView below).
+  app.querySelector('#done-btn').addEventListener('click', () => renderClientView(clientId));
 }
 
 // ---------------- movement assessment (shown once, right after First Assessment) ----------------
@@ -489,14 +490,14 @@ const MOVEMENT_TEXT = {
   },
 };
 
-async function renderMovementAssessmentView(clientId, driveLink, language){
+async function renderMovementAssessmentView(clientId, firstName, driveLink, language){
   const t = MOVEMENT_TEXT[language === 'en' ? 'en' : 'ar'];
   let items = [];
   try{
     const r = await api('getMovementAssessment', {});
     if (r.ok) items = r.items;
-  } catch(err){ /* never block a client from reaching their portal over this screen */ }
-  if (!items.length) return renderClientView(clientId);
+  } catch(err){ /* never block a client from reaching the thank-you/portal over this screen */ }
+  if (!items.length) return renderAssessmentSuccess(clientId, firstName, driveLink, language);
 
   app.innerHTML = '';
   const wrap = el(`<div class="wrap" dir="${t.dir}"><h2 style="text-align:center;">${t.title}</h2><p style="text-align:center;">${t.subtitle}</p></div>`);
@@ -523,7 +524,7 @@ async function renderMovementAssessmentView(clientId, driveLink, language){
   card.appendChild(el(`<button type="button" class="btn btn-block" id="movement-continue-btn" style="margin-top:6px;">${t.continueBtn}</button>`));
   wrap.appendChild(card);
   app.appendChild(wrap);
-  wrap.querySelector('#movement-continue-btn').addEventListener('click', () => renderClientView(clientId));
+  wrap.querySelector('#movement-continue-btn').addEventListener('click', () => renderAssessmentSuccess(clientId, firstName, driveLink, language));
 }
 
 // ---------------- weekly check-in ----------------
